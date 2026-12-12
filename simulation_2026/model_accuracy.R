@@ -133,33 +133,49 @@ model_accuracy <-
   }
 
 
-pred_brma <- function(x, data = NULL, ...){
-# Prepare data ------------------------------------------------------------
-  if(is.null(data)){
-    X <- x$X
+pred_brma <- function(x, data = NULL, ...) {
+  
+  # Extract regression coefficients
+  coefs <- x$coefficients[, "mean"]
+  int <- if ("Intercept" %in% names(coefs)) {
+    unname(coefs["Intercept"])
   } else {
-    df <- data.frame(yi = 1, data) #I changed df <- data to df <- data.frame(yi=1, data)
-    if(!is.null(x[["vi_column"]])){
-      if(x[["vi_column"]] %in% names(df)) df[[x$vi_column]] <- NULL
-    }
-    if(!is.null(x[["study_column"]])){
-      if(x[["study_column"]] %in% names(df)) df[[x[["study_column"]]]] <- NULL
-    }
-    mf <- call("model.frame",
-               formula = x$formula,
-               data = df,
-               drop.unused.levels = TRUE)
-    mf <- eval(mf, parent.frame())
-    X <- mf[, -1, drop = FALSE]
+    0
   }
-
-# Prepare coefs -----------------------------------------------------------
-
-  coefs <- rstan::summary(x$fit)$summary[, "mean"]
-  int <- coefs[names(coefs) == "Intercept"]
-  coefs <- coefs[startsWith(names(coefs), "betas[")]
-
-# Produce prediction ------------------------------------------------------
-  int + rowSums(X[,-1] * outer(rep.int(1L, nrow(X)), coefs)) # Note! The intercept was still included in X
+  
+  # Retain only moderator coefficients
+  mods <- colnames(x$X)
+  beta <- coefs[mods]
+  
+  # Prepare design matrix
+  if (is.null(data)) {
+    
+    X <- as.matrix(x$X)
+    
+  } else {
+    
+    df <- as.data.frame(data)
+    
+    # Remove sampling variance and study identifier
+    df[x$vi_column] <- NULL
+    df[x$study_column] <- NULL
+    
+    # Expand formula and remove response
+    tt <- delete.response(terms(x$formula, data = df))
+    
+    # Construct design matrix, including dummy coding
+    X <- model.matrix(tt, data = df)
+    
+    # Check that all required moderators are present
+    if (!all(mods %in% colnames(X))) {
+      stop("Prediction data do not reproduce the original design matrix.")
+    }
+    
+    # Retain moderators in their original order
+    X <- X[, mods, drop = FALSE]
+  }
+  
+  # Produce predictions
+  int + drop(X %*% beta)
 }
 

@@ -47,6 +47,43 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// optimize_tau_cpp
+Rcpp::List optimize_tau_cpp(Rcpp::NumericVector r, Rcpp::NumericVector vi, double upper, int grid_size);
+RcppExport SEXP _lrma_optimize_tau_cpp(SEXP rSEXP, SEXP viSEXP, SEXP upperSEXP, SEXP grid_sizeSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type r(rSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type vi(viSEXP);
+    Rcpp::traits::input_parameter< double >::type upper(upperSEXP);
+    Rcpp::traits::input_parameter< int >::type grid_size(grid_sizeSEXP);
+    rcpp_result_gen = Rcpp::wrap(optimize_tau_cpp(r, vi, upper, grid_size));
+    return rcpp_result_gen;
+END_RCPP
+}
+// lrma_path_cpp
+List lrma_path_cpp(const NumericMatrix& X, const NumericVector& y, const NumericVector& vi, const NumericVector& lambda, NumericVector beta_start, double tau2_start, bool intercept, int maxit, double tol, int cd_maxit, double cd_tol, double tau2_upper, int tau_grid);
+RcppExport SEXP _lrma_lrma_path_cpp(SEXP XSEXP, SEXP ySEXP, SEXP viSEXP, SEXP lambdaSEXP, SEXP beta_startSEXP, SEXP tau2_startSEXP, SEXP interceptSEXP, SEXP maxitSEXP, SEXP tolSEXP, SEXP cd_maxitSEXP, SEXP cd_tolSEXP, SEXP tau2_upperSEXP, SEXP tau_gridSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const NumericMatrix& >::type X(XSEXP);
+    Rcpp::traits::input_parameter< const NumericVector& >::type y(ySEXP);
+    Rcpp::traits::input_parameter< const NumericVector& >::type vi(viSEXP);
+    Rcpp::traits::input_parameter< const NumericVector& >::type lambda(lambdaSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type beta_start(beta_startSEXP);
+    Rcpp::traits::input_parameter< double >::type tau2_start(tau2_startSEXP);
+    Rcpp::traits::input_parameter< bool >::type intercept(interceptSEXP);
+    Rcpp::traits::input_parameter< int >::type maxit(maxitSEXP);
+    Rcpp::traits::input_parameter< double >::type tol(tolSEXP);
+    Rcpp::traits::input_parameter< int >::type cd_maxit(cd_maxitSEXP);
+    Rcpp::traits::input_parameter< double >::type cd_tol(cd_tolSEXP);
+    Rcpp::traits::input_parameter< double >::type tau2_upper(tau2_upperSEXP);
+    Rcpp::traits::input_parameter< int >::type tau_grid(tau_gridSEXP);
+    rcpp_result_gen = Rcpp::wrap(lrma_path_cpp(X, y, vi, lambda, beta_start, tau2_start, intercept, maxit, tol, cd_maxit, cd_tol, tau2_upper, tau_grid));
+    return rcpp_result_gen;
+END_RCPP
+}
 // mult
 double mult(double v1, double v2);
 RcppExport SEXP _lrma_mult(SEXP v1SEXP, SEXP v2SEXP) {
@@ -59,11 +96,30 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// optimize_tau_newton_cpp
+Rcpp::List optimize_tau_newton_cpp(Rcpp::NumericVector r, Rcpp::NumericVector vi, double start, double upper, double tol, int maxit);
+RcppExport SEXP _lrma_optimize_tau_newton_cpp(SEXP rSEXP, SEXP viSEXP, SEXP startSEXP, SEXP upperSEXP, SEXP tolSEXP, SEXP maxitSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type r(rSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type vi(viSEXP);
+    Rcpp::traits::input_parameter< double >::type start(startSEXP);
+    Rcpp::traits::input_parameter< double >::type upper(upperSEXP);
+    Rcpp::traits::input_parameter< double >::type tol(tolSEXP);
+    Rcpp::traits::input_parameter< int >::type maxit(maxitSEXP);
+    rcpp_result_gen = Rcpp::wrap(optimize_tau_newton_cpp(r, vi, start, upper, tol, maxit));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
     {"_lrma_lambda_range", (DL_FUNC) &_lrma_lambda_range, 9},
     {"_lrma_lasso_cd_cpp", (DL_FUNC) &_lrma_lasso_cd_cpp, 8},
+    {"_lrma_optimize_tau_cpp", (DL_FUNC) &_lrma_optimize_tau_cpp, 4},
+    {"_lrma_lrma_path_cpp", (DL_FUNC) &_lrma_lrma_path_cpp, 13},
     {"_lrma_mult", (DL_FUNC) &_lrma_mult, 2},
+    {"_lrma_optimize_tau_newton_cpp", (DL_FUNC) &_lrma_optimize_tau_newton_cpp, 6},
     {NULL, NULL, 0}
 };
 

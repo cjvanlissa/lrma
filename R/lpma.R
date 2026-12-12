@@ -331,7 +331,7 @@ lrma.default <- function(
         1e-4
       ) * 100
     }
-
+# Here
     opt <- optim(
       par = tau2,
       fn = function(z) negll_tau2(z[1]),
@@ -339,6 +339,13 @@ lrma.default <- function(
       lower = 0,
       upper = upper
     )
+
+    # opt <- optimize_tau_newton_cpp(
+    #   r = r,
+    #   vi = vi,
+    #   start = tau2,
+    #   upper = upper
+    # )
 
     tau2 <- opt$par[1]
 
@@ -1052,3 +1059,6 @@ predict.cv.lrma <- function(object,
   }
   return(predict(fit, newdata = newdata))
 }
+
+
+

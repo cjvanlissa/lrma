@@ -26,6 +26,14 @@ lasso_cd_cpp <- function(X, y, w, lambda, intercept = TRUE, beta_start = NULL, t
     .Call(`_lrma_lasso_cd_cpp`, X, y, w, lambda, intercept, beta_start, tol, maxit)
 }
 
+optimize_tau_cpp <- function(r, vi, upper, grid_size = 128L) {
+    .Call(`_lrma_optimize_tau_cpp`, r, vi, upper, grid_size)
+}
+
+lrma_path_cpp <- function(X, y, vi, lambda, beta_start, tau2_start, intercept = TRUE, maxit = 200L, tol = 1e-7, cd_maxit = 10000L, cd_tol = 1e-8, tau2_upper = 100.0, tau_grid = 128L) {
+    .Call(`_lrma_lrma_path_cpp`, X, y, vi, lambda, beta_start, tau2_start, intercept, maxit, tol, cd_maxit, cd_tol, tau2_upper, tau_grid)
+}
+
 #' Multiplies two doubles
 #'
 #' @param v1 First value
@@ -33,5 +41,9 @@ lasso_cd_cpp <- function(X, y, w, lambda, intercept = TRUE, beta_start = NULL, t
 #' @return Product of v1 and v2
 mult <- function(v1, v2) {
     .Call(`_lrma_mult`, v1, v2)
+}
+
+optimize_tau_newton_cpp <- function(r, vi, start, upper, tol = 1e-9, maxit = 100L) {
+    .Call(`_lrma_optimize_tau_newton_cpp`, r, vi, start, upper, tol, maxit)
 }
 

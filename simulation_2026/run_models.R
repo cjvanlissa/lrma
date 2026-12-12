@@ -1,3 +1,17 @@
+hdi <- function(x, p = 0.95) {
+  stopifnot(is.numeric(x), length(x) >= 2,
+            all(is.finite(x)), p > 0, p < 1)
+
+  x <- sort(x)
+  n <- length(x)
+  k <- ceiling(p * n)
+
+  widths <- x[(k + 1):n] - x[1:(n - k)]
+  i <- which.min(widths)
+
+  c(lower = x[i], upper = x[i + k])
+}
+
 run_rma <- function(data, max_mods = 6) {
   out <- rep(NA, max_mods)
   tstart <- Sys.time()
@@ -9,7 +23,7 @@ run_rma <- function(data, max_mods = 6) {
     ),
     error = function(e) NULL
   )
-  runtime <- as.numeric(Sys.time() - tstart)
+  runtime <- difftime(Sys.time(), tstart, units = "secs")
   if (!is.null(models)) {
     fits <- c(
       model_accuracy(
@@ -19,7 +33,7 @@ run_rma <- function(data, max_mods = 6) {
       ),
       model_accuracy(
         fit = models,
-        newdata = as.matrix(data$testing[, -1]),
+        newdata = as.matrix(data$testing[, -c(1:2)]),
         observed = data$testing$yi,
         ymean = mean(data$training$yi)
       ),
@@ -29,7 +43,7 @@ run_rma <- function(data, max_mods = 6) {
     out[seq_along(models$pval[-1])] <- models$pval[-1] < 0.05
 
   } else {
-    fits <- rep(NA, 4)
+    fits <- rep(NA, 8)
   }
   c(fits, out, runtime)
 }
@@ -44,9 +58,6 @@ run_2step <- function(data, max_mods = 6) {
       alpha = 1,
       nfolds = 5
     )
-  }, error = function(e){NULL})
-  runtime <- as.numeric(Sys.time() - tstart)
-  if(!is.null(models)){
     mods_min <- as.matrix(
       data$training[
         , -c(
@@ -75,6 +86,9 @@ run_2step <- function(data, max_mods = 6) {
       vi = data$training$vi,
       mods = mods_1se
     ))
+  }, error = function(e){NULL})
+  runtime <- difftime(Sys.time(), tstart, units = "secs")
+  if(!is.null(models)){
     fits_min <- c(
       model_accuracy(
         fit = res_min,
@@ -121,7 +135,7 @@ run_2step <- function(data, max_mods = 6) {
     out_1se[1:(ncol(data$training)-2L)] <- names(data$training)[-c(1:2)] %in% rownames(res_1se$b)
     out <- c(fits_min, out_min, fits_1se, out_1se, runtime)
   } else {
-    out <- rep(NA, sum(c(4, max_mods, 4, max_mods, 1)))
+    out <- rep(NA, 17 + 2 * max_mods)
   }
   return(out)
 }
@@ -142,7 +156,7 @@ run_brma_las <- function(data, max_mods = 6) {
     ),
     error = function(e) NULL
   )
-  runtime <- as.numeric(Sys.time() - tstart)
+  runtime <- difftime(Sys.time(), tstart, units = "secs")
   if (!is.null(models)) {
     summ <- summary(models$fit)$summary
 
@@ -169,13 +183,13 @@ run_brma_las <- function(data, max_mods = 6) {
       minNeff = min(summ[, "n_eff"], na.rm = TRUE)
     )
 
-    hpdi <- apply(sapply(1:(ncol(data$training)-2L), function(i) pema:::hdi(pema:::.extract_samples(models$fit@sim, paste0("betas[", i, "]")))), 2, function(x) !(sum(sign(x)) == 0))
+    hpdi <- apply(sapply(1:(ncol(data$training)-2L), function(i) hdi(pema:::.extract_samples(models$fit@sim, paste0("betas[", i, "]")))), 2, function(x) !(sum(sign(x)) == 0))
 
     out[1:length(hpdi)] <- hpdi
 
 
   } else {
-    return(rep(NA, 14))
+    return(rep(NA, 18))
   }
   return(c(fits, out, runtime))
 }
@@ -198,7 +212,7 @@ run_brma_hs <- function(data, max_mods = 6) {
     ),
     error = function(e) NULL
   )
-  runtime <- as.numeric(Sys.time() - tstart)
+  runtime <- difftime(Sys.time(), tstart, units = "secs")
   if (!is.null(models)) {
     summ <- summary(models$fit)$summary
 
@@ -225,7 +239,7 @@ run_brma_hs <- function(data, max_mods = 6) {
       minNeff = min(summ[, "n_eff"], na.rm = TRUE)
     )
 
-    hpdi <- apply(sapply(1:(ncol(data$training)-2L), function(i) pema:::hdi(pema:::.extract_samples(models$fit@sim, paste0("betas[", i, "]")))), 2, function(x) !(sum(sign(x)) == 0))
+    hpdi <- apply(sapply(1:(ncol(data$training)-2L), function(i) hdi(pema:::.extract_samples(models$fit@sim, paste0("betas[", i, "]")))), 2, function(x) !(sum(sign(x)) == 0))
 
     out[1:length(hpdi)] <- hpdi
 
@@ -238,17 +252,19 @@ run_brma_hs <- function(data, max_mods = 6) {
 
 
 
-run_lrma <- function(data, max_mods = 6) {
+run_lrma <- function(data, lambdas = NULL, folds = 5, max_mods = 6) {
   out <- rep(NA, max_mods)
   tstart <- Sys.time()
   models <- tryCatch(
     cv.lrma(
       formula = yi ~ .,
-      data = data$training
+      data = data$training,
+      lambda_sequence = lambdas,
+      folds = folds
     ),
     error = function(e) NULL
   )
-  runtime <- as.numeric(Sys.time() - tstart)
+  runtime <- difftime(Sys.time(), tstart, units = "secs")
 
   if (!is.null(models)) {
 
@@ -288,13 +304,76 @@ run_lrma <- function(data, max_mods = 6) {
     )
 
     out_1se <- out_min <- rep(NA, max_mods)
-    out_min[1:(ncol(data$training)-2L)] <- !abs(models$fit$coef[-1]) < 1e-4
-    out_1se[1:(ncol(data$training)-2L)] <- !abs(models$fit_1se$coef[-1]) < 1e-4
+    out_min[1:(ncol(data$training)-2L)] <- abs(models$fit$coef[-1]) >= 1e-4
+    out_1se[1:(ncol(data$training)-2L)] <- abs(models$fit_1se$coef[-1]) >= 1e-4
     out <- c(fits_min, out_min, fits_1se, out_1se, runtime)
   } else {
-    out <- rep(NA, sum(c(4, max_mods, 4, max_mods, 1)))
+    out <- rep(NA, 17 + 2 * max_mods)
   }
   return(out)
 }
+
+
+run_lrma_new <- function(data, folds, max_mods = 6) {
+  out <- rep(NA, max_mods)
+  tstart <- Sys.time()
+  models <- tryCatch(
+    lrma:::cv.lrma_new(
+      formula = yi ~ .,
+      data = data$training,
+      folds = folds
+    ),
+    error = function(e) NULL
+  )
+  runtime <- difftime(Sys.time(), tstart, units = "secs")
+
+  if (!is.null(models)) {
+
+    fits_min <- c(
+      model_accuracy(
+        fit = models,
+        newdata = data$training[, -1],
+        observed = data$training$yi,
+        lambda = "min"
+      ),
+      model_accuracy(
+        fit = models,
+        newdata = data$testing,
+        observed = data$testing$yi,
+        ymean = mean(data$training$yi),
+        lambda = "min"
+      ),
+      tau2 = models$fit$tau2,
+      beta1 = models$fit$coef[2]
+    )
+    fits_1se <- c(
+      model_accuracy(
+        fit = models,
+        newdata = data$training[, -1],
+        observed = data$training$yi,
+        lambda = "1se"
+      ),
+      model_accuracy(
+        fit = models,
+        newdata = data$testing,
+        observed = data$testing$yi,
+        ymean = mean(data$training$yi),
+        lambda = "1se"
+      ),
+      tau2 = models$fit_1se$tau2,
+      beta1 = models$fit_1se$coef[2]
+    )
+
+    out_1se <- out_min <- rep(NA, max_mods)
+    out_min[1:(ncol(data$training)-2L)] <- abs(models$fit$coef[-1]) >= 1e-4
+    out_1se[1:(ncol(data$training)-2L)] <- abs(models$fit_1se$coef[-1]) >= 1e-4
+    out <- c(fits_min, out_min, fits_1se, out_1se, runtime)
+  } else {
+    out <- rep(NA, 17 + 2 * max_mods)
+  }
+  attr(out, "lambda") <- models$cv_results$lambda
+  return(out)
+}
+
 
 
