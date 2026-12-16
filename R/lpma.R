@@ -1,3 +1,37 @@
+.lrma_extract <- function(path, index, x, y, vi, call) {
+  x <- as.matrix(x)
+  storage.mode(x) <- 'double'
+  fitted_values <- drop((if (path$intercept) cbind(1, x) else x) %*%
+                          path$coef[, index, drop = FALSE])
+  beta_original <- path$coef[, index]
+  beta_std <- path$coef_std[, index]
+  names(beta_original) <- rownames(path$coef)
+  names(beta_std) <- rownames(path$coef_std)
+  out <- list(
+    coef = beta_original,
+    coef_std = beta_std,
+    tau2 = unname(path$tau2[index]),
+    lambda = unname(path$lambda[index]),
+    fitted_values = fitted_values,
+    residuals = as.numeric(y) - fitted_values,
+    x = x,
+    y = as.numeric(y),
+    vi = as.numeric(vi),
+    standardize = path$standardize,
+    center = path$center,
+    scale = path$scale,
+    intercept = path$intercept,
+    objective = unname(path$objective[index]),
+    convergence = unname(path$convergence[index]),
+    iterations = unname(path$iterations[index]),
+    cd.converged = unname(path$cd.converged[index]),
+    call = call
+  )
+  class(out) <- c('lrma', 'list')
+  out
+}
+
+
 #' LASSO-Regularized Meta-Regression
 #'
 #' Fits a mixed-effects meta-regression model using Least Absolute Shrinkage
@@ -28,7 +62,8 @@
 #' @examples
 #' data("curry")
 #' df <- curry[, c("d", "vi", "sex", "age", "donorcode")]
-#' res <- lrma(d~., data = df, iter = 10)
+#' res <- lrma(d ~ ., data = df, lambda = 0.1)
+#' coef(res)
 lrma <- function(x,
                  vi = "vi",
                  standardize = TRUE,
@@ -79,6 +114,8 @@ lrma.formula <- function(formula,
   ## Construct design matrix from formula
   X <- model.matrix(formula, data = mf)
 
+  contrasts_arg <- attr(X, "contrasts")
+
   ## Determine whether formula contains an intercept
   intercept <- attr(terms(formula, data = mf), "intercept") == 1L
 
@@ -107,6 +144,9 @@ lrma.formula <- function(formula,
 
   fit$call <- match.call()
   fit$formula <- formula
+  fit$terms <- stats::delete.response(stats::terms(mf))
+  fit$xlevels <- stats::.getXlevels(stats::terms(mf), mf)
+  fit$contrasts <- contrasts_arg
   fit$na.action <- which(!keep)
   return(fit)
 }
@@ -117,12 +157,9 @@ lrma.formula <- function(formula,
 #' @param y A numeric vector of k effect sizes.
 #' @param intercept Logical. Whether to include an intercept in the model.
 #' Defaults to `TRUE`. The intercept is never penalized.
-#' @param tau2_start Starting value for `tau2`.  By default, a moment-based
-#' starting value is used by computing the effect size variance minus the mean
-#' sampling variance, with a minimum value of `1e-8`.
+#' @param tau2_start Starting value for `tau2`.  If NULL, the path solver determines the starting value.
 #' @param beta_start Vector of starting values for `coefficients`, including the
-#' intercept when present. Defaults to the random effects-weighted regression
-#' coefficients based on `tau2_start`.
+#' intercept when present. If NULL, the path solver determines starting coefficients.
 #' @param control A list of settings for numerical optimization:
 #'
 #'   \describe{
@@ -170,267 +207,19 @@ lrma.formula <- function(formula,
 #' @method lrma default
 #' @export
 #' @rdname lrma
-lrma.default <- function(
-    x,
-    y,
-    vi,
-    standardize = TRUE,
-    intercept = TRUE,
-    lambda,
-    tau2_start = NULL,
-    beta_start = NULL,
-    control = list(),
-    ...) {
-
-  if (missing(lambda) || length(lambda) != 1L ||
-      !is.finite(lambda) || lambda < 0)
-    stop("'lambda' must be a finite, nonnegative number.")
-
-  x <- as.matrix(x)
-  storage.mode(x) <- "double"
-  y <- as.numeric(y)
-  vi <- as.numeric(vi)
-
-  n <- length(y)
-  p <- ncol(x)
-
-  if (nrow(x) != n || length(vi) != n)
-    stop("Incompatible dimensions.")
-
-  if (any(!is.finite(c(x, y, vi))) || any(vi <= 0))
-    stop("Invalid data or sampling variances.")
-
-  if (p < 1L)
-    stop("At least one moderator is required.")
-
-  if (is.null(colnames(x)))
-    colnames(x) <- paste0("x", seq_len(p))
-
-  moderator_names <- colnames(x)
-
-  # 1. Standardize moderators
-  center <- rep(0, p)
-  scale <- rep(1, p)
-
-  names(center) <- moderator_names
-  names(scale) <- moderator_names
-
-  if (standardize) {
-
-    center <- colMeans(x)
-    scale <- apply(x, 2, sd)
-
-    if (any(!is.finite(scale)) || any(scale == 0))
-      stop("Moderators must have nonzero variance.")
-
-    xs <- sweep(x, 2, center, "-")
-    xs <- sweep(xs, 2, scale, "/")
-
-  } else {
-    xs <- x
-  }
-
-  X <- if (intercept) {
-    cbind("(Intercept)" = 1, xs)
-  } else {
-    xs
-  }
-
-  q <- ncol(X)
-
-  # 2. Controls
-  defaults <- list(
-    maxit = 200,
-    tol = 1e-7,
-    cd.maxit = 10000,
-    cd.tol = 1e-8,
-    tau2.upper = NULL
-  )
-
-  ctrl <- modifyList(defaults, control)
-
-  ## 3. Initialize parameters
-
-  if (is.null(tau2_start)) {
-    tau2 <- max(0, var(y) - mean(vi))
-  } else {
-    tau2 <- tau2_start
-  }
-
-  if (!is.finite(tau2) || tau2 < 0)
-    stop("Invalid tau2_start.")
-
-  beta <- if (is.null(beta_start)) {
-    numeric(q)
-  } else {
-    as.numeric(beta_start)
-  }
-
-  if (length(beta) != q)
-    stop("Incorrect length of beta_start.")
-
-  # 4. Penalized marginal negative log-likelihood
-  objective <- function(beta, tau2) {
-
-    V <- vi + tau2
-    r <- y - drop(X %*% beta)
-
-    0.5 * (
-      sum(log(V)) +
-        sum(r^2 / V)
-    ) +
-      lambda * sum(abs(
-        if (intercept) beta[-1L] else beta
-      ))
-  }
-
-  # 5. Alternating optimization
-
-  converged <- FALSE
-  history <- numeric(ctrl$maxit)
-
-  for (iter in seq_len(ctrl$maxit)) {
-
-    beta_old <- beta
-    tau2_old <- tau2
-
-    ## Step A: coordinate descent for beta
-    w <- 1 / (vi + tau2)
-
-    cd <- lasso_cd_cpp(
-      X = X,
-      y = y,
-      w = w,
-      lambda = lambda,
-      intercept = intercept,
-      beta_start = beta,
-      tol = ctrl$cd.tol,
-      maxit = ctrl$cd.maxit
-    )
-
-    beta <- cd$beta
-
-    ## Step B: optimize tau2 conditional on beta
-    r <- y - drop(X %*% beta)
-
-    negll_tau2 <- function(t) {
-      0.5 * sum(
-        log(vi + t) +
-          r^2 / (vi + t)
-      )
-    }
-
-    ## Numerical upper bound
-    upper <- ctrl$tau2.upper
-
-    if (is.null(upper)) {
-      upper <- max(
-        var(y),
-        mean(vi),
-        tau2,
-        1e-4
-      ) * 100
-    }
-# Here
-    opt <- optim(
-      par = tau2,
-      fn = function(z) negll_tau2(z[1]),
-      method = "L-BFGS-B",
-      lower = 0,
-      upper = upper
-    )
-
-    # opt <- optimize_tau_newton_cpp(
-    #   r = r,
-    #   vi = vi,
-    #   start = tau2,
-    #   upper = upper
-    # )
-
-    tau2 <- opt$par[1]
-
-    history[iter] <- objective(beta, tau2)
-
-    ## Convergence check
-    beta_change <- max(abs(beta - beta_old))
-    tau_change <- abs(tau2 - tau2_old)
-
-    if (max(beta_change, tau_change) <
-        ctrl$tol * (1 + max(abs(c(beta_old, tau2_old))))) {
-
-      converged <- TRUE
-      break
-    }
-  }
-
-  history <- history[seq_len(iter)]
-
-  # 6. Back-transform coefficients
-
-  beta_std <- beta
-  names(beta_std) <- colnames(X)
-
-  if (standardize) {
-
-    if (intercept) {
-
-      b <- beta[-1L] / scale
-
-      b0 <- beta[1L] - sum(center * b)
-
-      beta_original <- c(
-        "(Intercept)" = b0,
-        setNames(b, moderator_names)
-      )
-
-    } else {
-
-      beta_original <- setNames(
-        beta / scale,
-        moderator_names
-      )
-    }
-
-  } else {
-
-    beta_original <- beta_std
-  }
-
-  # 7. Fitted values and output
-
-  X_original <- if (intercept) {
-    cbind("(Intercept)" = 1, x)
-  } else {
-    x
-  }
-
-  fitted_values <- drop(X_original %*% beta_original)
-
-  out <- list(
-    coef = beta_original,
-    coef_std = beta_std,
-    tau2 = tau2,
-    lambda = lambda,
-    fitted_values = fitted_values,
-    residuals = y - fitted_values,
-    x = x,
-    y = y,
-    vi = vi,
-    standardize = standardize,
-    center = center,
-    scale = scale,
-    intercept = intercept,
-    objective = objective(beta, tau2),
-    convergence = if (converged && cd$converged &&
-                      opt$convergence == 0L) 0L else 1L,
-    iterations = iter,
-    cd.converged = cd$converged,
-    call = match.call()
-  )
-
-  class(out) <- c("lrma", class(out))
-  return(out)
+lrma.default <- function(x, y, vi, standardize = TRUE, intercept = TRUE,
+                         lambda, tau2_start = NULL, beta_start = NULL,
+                         control = list(), ...) {
+  call <- match.call()
+  if (missing(lambda) || length(lambda) != 1L)
+    stop("'lambda' must be a single nonnegative finite value.")
+  path <- lrma_path(x, y, vi, lambda = lambda,
+                    standardize = standardize, intercept = intercept,
+                    tau2_start = tau2_start, beta_start = beta_start,
+                    control = control, fitted = FALSE)
+  .lrma_extract(path, 1L, x, y, vi, call)
 }
+
 
 #' @method coef lrma
 #' @export
@@ -491,6 +280,8 @@ print.lrma <- function(x, ...) {
 #' @param metric Character string specifying the cross-validation
 #' loss function. Either `"weighted_mse"` (default) or `"mse"`.
 #' @details
+#' Additional arguments include `seed`, an optional seed for fold assignment,
+#' and optimization settings passed to the path solver.
 #' The function fits a sequence of LASSO-regularized meta-regression
 #' models and evaluates their predictive performance using k-fold
 #' cross-validation.
@@ -543,7 +334,7 @@ print.lrma <- function(x, ...) {
 #' data("curry")
 #' df <- data.frame(curry[, c("d", "vi")],
 #' model.matrix(d ~ sex + age + donorcode, data = curry)[, -1])
-#' res_cv <- pema:::cv.lrma.formula(
+#' res_cv <- cv.lrma(
 #'   d ~ sex + age + donorcodeTypical,
 #'   data = df,
 #'   vi = "vi",
@@ -586,291 +377,247 @@ cv.lrma <- function(x,
 #' @method cv.lrma formula
 #' @rdname cv.lrma
 #' @export
-cv.lrma.formula <- function(formula,
-                            data,
-                            vi = "vi",
-                            lambda_sequence = NULL,
-                            folds = 5,
+cv.lrma.formula <- function(formula, data, vi = "vi",
+                            lambda_sequence = NULL, folds = 5,
                             metric = c("weighted_mse", "mse"),
-                            standardize = TRUE,
-                            ...) {
-
-  metric <- match.arg(metric)
-
+                            standardize = TRUE, ...) {
+  cl <- match.call()
   if (is.character(vi) && length(vi) == 1L) {
-    if (!vi %in% names(data)) {
-      stop("Variable '", vi, "' not found in 'data'.")
-    }
-    vi_vec <- data[[vi]]
+    if (!vi %in% names(data)) stop("Sampling variance column not found.")
+    v <- data[[vi]]
     data[[vi]] <- NULL
-  } else {
-    vi_vec <- vi
+  } else v <- vi
+  mf <- stats::model.frame(formula, data = data, na.action = stats::na.pass)
+  tt <- stats::terms(mf)
+  y <- stats::model.response(mf)
+  mm <- stats::model.matrix(tt, mf)
+  ctr <- attr(mm, "contrasts")
+  intercept <- attr(tt, "intercept") == 1L
+  mm <- mm[, colnames(mm) != "(Intercept)", drop = FALSE]
+  if (length(v) != length(y)) stop("Invalid sampling variance length.")
+  keep <- stats::complete.cases(y, v, mm)
+  if (!all(keep)) warning(sum(!keep), " observation(s) removed due to missing values.")
+  if (length(folds) > 1L) {
+    if (length(folds) != length(y)) stop("Invalid fold IDs.")
+    folds <- folds[keep]
   }
-
-  mf <- model.frame(
-    formula = formula,
-    data = data,
-    na.action = na.pass
-  )
-
-  y <- model.response(mf)
-  X <- model.matrix(formula, data = mf)
-
-  intercept <- attr(terms(formula, data = mf), "intercept") == 1L
-
-  if (intercept && "(Intercept)" %in% colnames(X)) {
-    X <- X[, colnames(X) != "(Intercept)", drop = FALSE]
+  out <- cv.lrma.default(mm[keep, , drop = FALSE], y[keep], v[keep],
+                         standardize = standardize, intercept = intercept,
+                         lambda_sequence = lambda_sequence, folds = folds,
+                         metric = metric, ...)
+  for (nm in c("fit", "fit_1se")) {
+    out[[nm]]$formula <- formula
+    out[[nm]]$terms <- stats::delete.response(tt)
+    out[[nm]]$xlevels <- stats::.getXlevels(tt, mf)
+    out[[nm]]$contrasts <- ctr
   }
-
-  keep <- complete.cases(y, vi_vec, X)
-
-  if (!all(keep)) {
-    warning(sum(!keep), " observation(s) removed because of missing values.")
-  }
-  if (is.null(lambda_sequence)) {
-    lambda_sequence <- lambda_range(
-      x = X[keep, , drop = FALSE],
-      y = y[keep],
-      vi = vi_vec[keep],
-      standardize = standardize,
-      intercept = intercept,
-      lambda_max_ratio = 1.1,
-      nlambda = 100
-    )
-  }
-  out <- cv.lrma.default(
-    x = X[keep, , drop = FALSE],
-    y = y[keep],
-    vi = vi_vec[keep],
-    standardize = standardize,
-    intercept = intercept,
-    lambda_sequence = lambda_sequence,
-    folds = folds,
-    metric = metric,
-    ...
-  )
-
-  out$call <- match.call()
   out$formula <- formula
   out$na.action <- which(!keep)
-
+  out$call <- cl
   out
 }
-
 
 #' @method cv.lrma default
 #' @rdname cv.lrma
 #' @export
-cv.lrma.default <- function(
-    x,
-    y,
-    vi,
-    standardize = TRUE,
-    intercept = TRUE,
-    lambda_sequence = NULL,
-    folds = 5,
-    metric = c("weighted_mse", "mse"),
-    ...) {
+cv.lrma.default <- function(x, y, vi, standardize = TRUE, intercept = TRUE,
+                            lambda_sequence = NULL, folds = 5,
+                            metric = c("weighted_mse", "mse"), ...) {
+  call <- match.call()
   metric <- match.arg(metric)
-
+  dots <- list(...)
+  allowed <- c("control", "seed", "tau2_start", "beta_start")
+  if (length(dots) && (is.null(names(dots)) || any(!names(dots) %in% allowed)))
+    stop("Unsupported or unnamed argument in ...")
+  control <- if (is.null(dots$control)) list() else dots$control
+  seed <- dots$seed
+  tau2_start <- dots$tau2_start
+  beta_start <- dots$beta_start
+  mm <- as.matrix(x)
+  vi_vec <- as.numeric(vi)
   y <- as.numeric(y)
-  vi <- as.numeric(vi)
-
-  if (is.data.frame(x)) {
-    x <- data.matrix(x)
-  } else {
-    x <- as.matrix(x)
-  }
-
   n <- length(y)
-
-  if (length(vi) != n) {
-    stop("'y' and 'vi' must have the same length.")
+  if (!is.numeric(mm) || nrow(mm) != n || length(vi_vec) != n ||
+      !ncol(mm) || any(!is.finite(c(mm, y, vi_vec))) || any(vi_vec <= 0))
+    stop("Invalid data or sampling variances.")
+  if (n < 3L) stop("Not enough observations.")
+  if (length(folds) == 1L) {
+    if (!is.numeric(folds) || !is.finite(folds) || folds != as.integer(folds) ||
+        folds < 2L || folds > n) stop('Invalid number of folds.')
+    if (!is.null(seed)) {
+      has_seed <- exists('.Random.seed', envir = .GlobalEnv, inherits = FALSE)
+      if (has_seed) old_seed <- get('.Random.seed', envir = .GlobalEnv)
+      on.exit(if (has_seed) assign('.Random.seed', old_seed, envir = .GlobalEnv)
+              else if (exists('.Random.seed', envir = .GlobalEnv, inherits = FALSE))
+                rm('.Random.seed', envir = .GlobalEnv), add = TRUE)
+      set.seed(seed)
+    }
+    fold_id <- sample(rep(seq_len(folds), length.out = n))
+  } else {
+    if (length(folds) != n || anyNA(folds)) stop('Invalid fold IDs.')
+    fold_id <- match(folds, unique(folds))
+    folds <- length(unique(fold_id))
+    if (folds < 2L) stop('Need at least two folds.')
   }
-
-  if (nrow(x) != n) {
-    stop("'x' must have one row per effect size.")
-  }
+  if (any(tabulate(fold_id, folds) > n - 2L))
+    stop('Every training fold must contain at least two observations.')
 
   if (is.null(lambda_sequence)) {
-    lambda_sequence <- lambda_range(
-      x = X[keep, , drop = FALSE],
-      y = y[keep],
-      vi = vi_vec[keep],
-      standardize = standardize,
-      intercept = intercept,
-      lambda_max_ratio = 1.1,
-      nlambda = 100
+    xc <- if (standardize) scale(mm, center = intercept) else mm
+    if (any(!is.finite(xc))) stop('Cannot generate lambda grid: constant moderator.')
+    t0 <- max(0, var(y) - mean(vi_vec))
+    w <- 1 / (vi_vec + t0)
+    b0 <- if (intercept) sum(w * y) / sum(w) else 0
+    lmax <- max(abs(drop(crossprod(xc, w * (y - b0)))))
+    if (!is.finite(lmax) || lmax <= 0) lmax <- 1
+    lambda_sequence <- exp(seq(log(lmax), log(lmax * 1e-3), length.out = 100L))
+  }
+  if (!is.numeric(lambda_sequence) || !length(lambda_sequence) ||
+      any(!is.finite(lambda_sequence)) || any(lambda_sequence < 0) ||
+      anyDuplicated(lambda_sequence))
+    stop('lambda_sequence must contain distinct finite nonnegative values.')
+
+  K <- length(lambda_sequence)
+  loss <- matrix(NA_real_, folds, K)
+  weight_total <- numeric(folds)
+  for (f in seq_len(folds)) {
+    train <- fold_id != f
+    test <- !train
+    path <- lrma_path(mm[train, , drop = FALSE], y[train], vi_vec[train],
+                      lambda = lambda_sequence, standardize = standardize,
+                      intercept = intercept, tau2_start = tau2_start,
+                      beta_start = beta_start, control = control)
+    design <- if (intercept) cbind(1, mm[test, , drop = FALSE]) else
+      mm[test, , drop = FALSE]
+    errors <- sweep(design %*% path$coef, 1L, y[test], '-')^2
+    wt <- if (metric == 'weighted_mse') 1 / vi_vec[test] else rep(1, sum(test))
+    weight_total[f] <- sum(wt)
+    loss[f, ] <- colSums(errors * wt) / weight_total[f]
+    loss[f, path$convergence != 0L] <- NA_real_
+  }
+
+  # Mean CV error pooled across held-out observations (or precision weights).
+  #cvm <- drop(crossprod(weight_total, loss)) / sum(weight_total)
+  cvm <- colMeans(loss)
+  # Standard error across fold losses (each fold is a replicate).
+  # This is the usual fold-level 1-SE heuristic, not an independent-sample SE.
+  cvsd <- apply(loss, 2L, sd) / sqrt(folds)
+  if (!any(is.finite(cvm))) stop("No lambda converged in every fold.")
+  i_min <- which.min(cvm)
+  eligible <- which(cvm <= cvm[i_min] + cvsd[i_min])
+  i_1se <- eligible[which.max(lambda_sequence[eligible])]
+  lambda_min <- lambda_sequence[i_min]
+  lambda_1se <- lambda_sequence[i_1se]
+  full_path <- lrma_path(mm, y, vi_vec, lambda = lambda_sequence,
+                         standardize = standardize, intercept = intercept,
+                         tau2_start = tau2_start, beta_start = beta_start,
+                         control = control)
+
+  cv_results <- data.frame(lambda = lambda_sequence, error_mean = cvm,
+                           error_se = cvsd, t(full_path$coef), check.names = FALSE)
+  fit_min <- .lrma_extract(full_path, i_min, mm, y, vi_vec, call)
+  fit_1se <- .lrma_extract(full_path, i_1se, mm, y, vi_vec, call)
+  if (any(c(fit_min$convergence, fit_1se$convergence) != 0L))
+    warning("At least one final model did not converge.")
+  structure(list(lambda_min = lambda_min, lambda_1se = lambda_1se,
+                 cv_results = cv_results, path = full_path, fold_id = fold_id,
+                 folds = folds, metric = metric, fit = fit_min,
+                 fit_1se = fit_1se, call = call), class = "cv.lrma")
+}
+
+#' @method predict lrma
+#' @export
+predict.lrma <- function(object,
+                         newdata = NULL,
+                         ...) {
+
+  if (is.null(newdata)) {
+    return(object$fitted_values)
+  }
+
+  ## Construct moderator matrix
+  if (!is.null(object$formula)) {
+
+    ## Remove response from formula
+    tt <- object$terms
+    if (is.null(tt)) tt <- stats::delete.response(stats::terms(object$formula, data = newdata))
+
+    ## Use stored factor levels when available
+    mf <- model.frame(
+      tt,
+      data = newdata,
+      xlev = object$xlevels,
+      na.action = na.pass
     )
-  }
-  if (any(!is.finite(lambda_sequence)) || any(lambda_sequence < 0)) {
-    stop("All lambda values must be finite and non-negative.")
-  }
 
-  # Handle CV folds
-  if(length(folds) == 1L){
-    fold_id <- sample(
-      rep(seq_len(folds), length.out = n)
+    X <- model.matrix(
+      tt,
+      data = mf,
+      contrasts.arg = object$contrasts
     )
-  } else {
-    if(!isTRUE(length(folds) == length(y))){
-      stop("When specifying a vector of fold IDs to 'folds', its length must be between 2 and the number of observations.")
+
+    ## Remove model.matrix intercept
+    if ("(Intercept)" %in% colnames(X)) {
+      X <- X[
+        , colnames(X) != "(Intercept)",
+        drop = FALSE
+      ]
     }
-    fold_id <- as.integer(factor(folds))
-    folds <- max(fold_id)
-  }
-  if (folds < 2L || folds > n) {
-    stop("'folds' must be between 2 and the number of observations.")
-  }
-
-  fold_error <- matrix(
-    NA_real_,
-    nrow = length(lambda_sequence),
-    ncol = folds
-  )
-
-  for (j in seq_along(lambda_sequence)) {
-
-    for (f in seq_len(folds)) {
-
-      test <- fold_id == f
-      train <- !test
-
-      fit <- tryCatch(
-        lrma.default(
-          x = x[train, , drop = FALSE],
-          y = y[train],
-          vi = vi[train],
-          standardize = standardize,
-          intercept = intercept,
-          lambda = lambda_sequence[j],
-          ...
-        ),
-        error = function(e) NULL
-      )
-
-      if (is.null(fit) || fit$convergence != 0L) {
-        next
-      }
-
-      if (intercept) {
-
-        X_test <- cbind(
-          "(Intercept)" = 1,
-          x[test, , drop = FALSE]
-        )
-
-      } else {
-
-        X_test <- x[test, , drop = FALSE]
-      }
-
-      pred <- drop(
-        X_test %*% fit$coef
-      )
-
-      sq_error <- (y[test] - pred)^2
-
-      if (metric == "mse") {
-
-        fold_error[j, f] <- mean(sq_error)
-
-      } else {
-
-        w <- 1 / vi[test]
-
-        fold_error[j, f] <-
-          sum(w * sq_error) / sum(w)
-      }
-    }
-  }
-
-  mean_error <- apply(
-    fold_error,
-    1L,
-    function(z) {
-      if (all(!is.finite(z))) {
-        Inf
-      } else {
-        mean(z[is.finite(z)])
-      }
-    }
-  )
-
-  se_error <- apply(
-    fold_error,
-    1L,
-    function(z) {
-
-      z <- z[is.finite(z)]
-
-      if (length(z) <= 1L) {
-        return(NA_real_)
-      }
-
-      sd(z) / sqrt(length(z))
-    }
-  )
-
-  min_id <- which.min(mean_error)
-  lambda_min <- lambda_sequence[min_id]
-
-  ## 1-SE rule
-  cutoff <- mean_error[min_id] + se_error[min_id]
-
-  if (is.finite(cutoff)) {
-
-    eligible <- which(mean_error <= cutoff)
-    lambda_1se <- max(lambda_sequence[eligible])
 
   } else {
 
-    lambda_1se <- lambda_min
+    ## Default matrix interface
+    X <- as.matrix(newdata)
+    storage.mode(X) <- "double"
+
+    ## Allow a vector for one observation
+    if (is.null(dim(newdata)) &&
+        length(newdata) == length(object$coef) -
+        as.integer(object$intercept)) {
+
+      X <- matrix(X, nrow = 1L)
+
+      colnames(X) <- if (object$intercept) {
+        names(object$coef)[-1L]
+      } else {
+        names(object$coef)
+      }
+    }
   }
 
-  ## Fit selected models to complete data
-  fit_min <- lrma.default(
-    x = x,
-    y = y,
-    vi = vi,
-    standardize = standardize,
-    intercept = intercept,
-    lambda = lambda_min,
-    ...
-  )
+  ## Moderator names
+  moderator_names <- if (object$intercept) {
+    names(object$coef)[-1L]
+  } else {
+    names(object$coef)
+  }
 
-  fit_1se <- lrma.default(
-    x = x,
-    y = y,
-    vi = vi,
-    standardize = standardize,
-    intercept = intercept,
-    lambda = lambda_1se,
-    ...
-  )
+  ## Check dimensions and column names
+  if (is.null(colnames(X))) {
 
-  cv_table <- data.frame(
-    lambda = lambda_sequence,
-    error_mean = mean_error,
-    error_se = se_error,
-    fold_error
-  )
+    if (ncol(X) != length(moderator_names)) {
+      stop("Incorrect number of moderators in newdata.")
+    }
 
-  out <- list(
-    lambda_min = lambda_min,
-    lambda_1se = lambda_1se,
-    cv_results = cv_table,
-    fold_id = fold_id,
-    folds = folds,
-    metric = metric,
-    fit = fit_min,
-    fit_1se = fit_1se,
-    call = match.call()
-  )
+    colnames(X) <- moderator_names
+  }
 
-  class(out) <- "cv.lrma"
+  if (!all(moderator_names %in% colnames(X))) {
+    stop("newdata is missing required moderators.")
+  }
 
-  out
+  X <- X[, moderator_names, drop = FALSE]
+
+  if (any(!is.finite(X))) {
+    stop("newdata contains non-finite moderator values.")
+  }
+
+  ## Construct design matrix
+  if (object$intercept) {
+    X <- cbind("(Intercept)" = 1, X)
+  }
+
+  drop(X %*% object$coef)
 }
 
 
@@ -937,117 +684,65 @@ plot.cv.lrma <- function(x, y, ...) {
   invisible(x)
 }
 
-
-#' @method predict lrma
-#' @export
-predict.lrma <- function(object,
-                         newdata = NULL,
-                         ...) {
-  if (is.null(newdata)) {
-    return(object$fitted_values)
-  }
-
-  ## Construct moderator matrix
-  if (!is.null(object$formula)) {
-
-    ## Formula interface: preserve factor coding,
-    ## transformations, and interaction terms.
-    tt <- delete.response(terms(object$formula, data = newdata))
-
-    X <- model.matrix(
-      tt,
-      data = newdata
-    )
-
-    if ("(Intercept)" %in% colnames(X)) {
-      X <- X[, colnames(X) != "(Intercept)",
-             drop = FALSE]
-    }
-
-  } else {
-
-    ## Default interface
-    X <- as.matrix(newdata)
-    storage.mode(X) <- "double"
-  }
-
-  ## Match moderators by name
-  moderator_names <- if (object$intercept) {
-    names(object$coef)[-1L]
-  } else {
-    names(object$coef)
-  }
-
-  if (!all(moderator_names %in% colnames(X))) {
-    stop("newdata is missing required moderators.")
-  }
-
-  X <- X[, moderator_names, drop = FALSE]
-
-  ## Construct prediction design matrix
-  if (object$intercept) {
-    X <- cbind("(Intercept)" = 1, X)
-  }
-
-  return(drop(X %*% object$coef))
-}
-
-
 #' @method predict cv.lrma
 #' @export
 predict.cv.lrma <- function(object,
                             newdata = NULL,
                             lambda = "min",
                             ...) {
-  ## Resolve lambda
+
   if (is.character(lambda)) {
 
     lambda <- match.arg(lambda, c("min", "1se"))
 
-    if (lambda == "min") {
-      fit <- object$fit
+    fit <- if (lambda == "min") {
+      object$fit
     } else {
-      fit <- object$fit_1se
+      object$fit_1se
     }
 
-  } else if (is.numeric(lambda) &&
-             length(lambda) == 1L &&
-             is.finite(lambda) &&
-             lambda >= 0) {
+  } else if (
+    is.numeric(lambda) &&
+    length(lambda) == 1L &&
+    is.finite(lambda) &&
+    lambda >= 0
+  ) {
 
-    ## Reuse already fitted models where possible
     if (isTRUE(lambda == object$lambda_min)) {
+
       fit <- object$fit
+
     } else if (isTRUE(lambda == object$lambda_1se)) {
+
       fit <- object$fit_1se
+
     } else {
-      ## Requires training data stored in CV object
-      if (is.null(object$fit$x) ||
-          is.null(object$fit$y) ||
-          is.null(object$fit$vi)) {
-        stop(
-          "The CV object does not contain training data. ",
-          "Store x, y, and vi in cv.lrma.default() ",
-          "to enable prediction at arbitrary lambda values."
-        )
+
+      ## Retrieve full-data path
+      path <- object$path
+
+      if (is.null(path)) {
+        stop("No regularization path stored in CV object.")
       }
 
-      fit <- lrma.default(
-        x = object$fit$x,
-        y = object$fit$y,
-        vi = object$fit$vi,
-        standardize = object$standardize,
-        intercept = object$intercept,
-        lambda = lambda,
-        ...
-      )
+      ## Find requested lambda
+      index <- match(lambda, path$lambda)
 
-      if (fit$convergence != 0L) {
-        warning("Refitted model did not converge.")
+      reference <- object$fit
+      fit <- if (is.na(index)) {
+        lrma.default(reference$x, reference$y, reference$vi,
+                     standardize = reference$standardize,
+                     intercept = reference$intercept, lambda = lambda, ...)
+      } else {
+        .lrma_extract(path, index, reference$x, reference$y,
+                      reference$vi, reference$call)
       }
 
-      ## Preserve formula metadata for prediction
-      fit$formula <- object$formula
+      ## Preserve formula metadata
+      fit$terms <- reference$terms
+      fit$formula <- reference$formula
+      fit$xlevels <- reference$xlevels
+      fit$contrasts <- reference$contrasts
     }
 
   } else {
@@ -1057,8 +752,6 @@ predict.cv.lrma <- function(object,
       "or a nonnegative numeric value."
     )
   }
-  return(predict(fit, newdata = newdata))
+
+  predict(fit, newdata = newdata)
 }
-
-
-

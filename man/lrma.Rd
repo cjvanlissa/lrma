@@ -55,13 +55,10 @@ omitted using \code{0} or \code{-1} in the formula, e.g.: \code{yi ~ 0 + age + d
 \item{intercept}{Logical. Whether to include an intercept in the model.
 Defaults to \code{TRUE}. The intercept is never penalized.}
 
-\item{tau2_start}{Starting value for \code{tau2}.  By default, a moment-based
-starting value is used by computing the effect size variance minus the mean
-sampling variance, with a minimum value of \code{1e-8}.}
+\item{tau2_start}{Starting value for \code{tau2}.  If NULL, the path solver determines the starting value.}
 
 \item{beta_start}{Vector of starting values for \code{coefficients}, including the
-intercept when present. Defaults to the random effects-weighted regression
-coefficients based on \code{tau2_start}.}
+intercept when present. If NULL, the path solver determines starting coefficients.}
 
 \item{control}{A list of settings for numerical optimization:
 
@@ -118,7 +115,8 @@ effects towards zero, thereby performing moderator selection.
 \examples{
 data("curry")
 df <- curry[, c("d", "vi", "sex", "age", "donorcode")]
-res <- lrma(d~., data = df, iter = 10)
+res <- lrma(d ~ ., data = df, lambda = 0.1)
+coef(res)
 }
 \references{
 Tibshirani, R. (1996). Regression shrinkage and selection

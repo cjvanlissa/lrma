@@ -102,6 +102,8 @@ meta-regression using \code{\link[=lrma]{lrma()}}. The function selects the regu
 parameter \eqn{\lambda} by minimizing out-of-sample prediction error.
 }
 \details{
+Additional arguments include \code{seed}, an optional seed for fold assignment,
+and optimization settings passed to the path solver.
 The function fits a sequence of LASSO-regularized meta-regression
 models and evaluates their predictive performance using k-fold
 cross-validation.
@@ -138,7 +140,7 @@ thus parsimonious model.
 data("curry")
 df <- data.frame(curry[, c("d", "vi")],
 model.matrix(d ~ sex + age + donorcode, data = curry)[, -1])
-res_cv <- pema:::cv.lrma.formula(
+res_cv <- cv.lrma(
   d ~ sex + age + donorcodeTypical,
   data = df,
   vi = "vi",

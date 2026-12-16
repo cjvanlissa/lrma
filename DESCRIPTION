@@ -17,6 +17,14 @@ LazyData: true
 Config/roxygen2/version: 8.1.0
 Roxygen: list(markdown = TRUE)
 LinkingTo: 
-    Rcpp
-Imports: 
-    Rcpp
+    Rcpp,
+    RcppArmadillo
+Imports:
+    Rcpp,
+    metafor,
+    graphics,
+    stats,
+    utils
+Suggests:
+    glmnet,
+    metafor
