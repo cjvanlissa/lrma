@@ -783,7 +783,7 @@ plot.cv.bsma <- function(x, ...) {
     ...
   )
 
-  axis(
+  graphics::axis(
     side = 1,
     at = seq(min(cv$subset_size), max(cv$subset_size), by = 1)
   )

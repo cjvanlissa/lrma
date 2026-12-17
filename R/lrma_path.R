@@ -1,7 +1,7 @@
 lrma_path <- function(x, y, vi, lambda, standardize = TRUE,
                       intercept = TRUE, tau2_start = NULL,
                       beta_start = NULL, control = list(),
-                      fitted = FALSE) {
+                      fitted = FALSE, .allow_constant = FALSE) {
   x <- as.matrix(x)
   storage.mode(x) <- "double"
   y <- as.numeric(y)
@@ -21,12 +21,17 @@ lrma_path <- function(x, y, vi, lambda, standardize = TRUE,
   nm <- colnames(x)
   center <- setNames(rep(0, p), nm)
   scale <- setNames(rep(1, p), nm)
+  constant <- apply(x, 2L, function(z) all(z == z[1L]))
+  if (!.allow_constant && any(constant))
+    stop("Moderators must have nonzero variance.")
   if (standardize) {
     center <- colMeans(x)
     scale <- apply(x, 2L, sd)
+    scale[constant] <- 1
     if (any(!is.finite(scale)) || any(scale <= 0))
       stop("Moderators must have nonzero variance.")
     xs <- sweep(sweep(x, 2L, center, "-"), 2L, scale, "/")
+    if (intercept && any(constant)) xs[, constant] <- 0
   } else xs <- x
   X <- if (intercept) cbind("(Intercept)" = 1, xs) else xs
   q <- ncol(X)

@@ -11,7 +11,7 @@ Authors@R: c(
   )
 Description: More about what it does (maybe more than one line).
     Continuation lines should be indented.
-License: What license is it under?
+License: MIT + file LICENSE
 Encoding: UTF-8
 LazyData: true
 Config/roxygen2/version: 8.1.0
@@ -21,7 +21,6 @@ LinkingTo:
     RcppArmadillo
 Imports:
     Rcpp,
-    metafor,
     graphics,
     stats,
     utils

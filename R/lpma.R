@@ -64,11 +64,7 @@
 #' df <- curry[, c("d", "vi", "sex", "age", "donorcode")]
 #' res <- lrma(d ~ ., data = df, lambda = 0.1)
 #' coef(res)
-lrma <- function(x,
-                 vi = "vi",
-                 standardize = TRUE,
-                 lambda,
-                 ...) {
+lrma <- function(x, ...) {
   UseMethod("lrma")
 }
 
@@ -80,13 +76,14 @@ lrma <- function(x,
 #' @param data A data frame containing the variables specified in `formula`.
 #' @export
 #' @rdname lrma
-lrma.formula <- function(formula,
+lrma.formula <- function(x,
                          data,
                          vi = "vi",
                          standardize = TRUE,
                          lambda,
                          ...){
 
+  formula <- x
   if (missing(data)) {
     stop("'data' must be supplied.")
   }
@@ -364,12 +361,7 @@ print.lrma <- function(x, ...) {
 #' }
 #'
 #' @export
-cv.lrma <- function(x,
-                    lambda_sequence = NULL,
-                    folds = 5,
-                    metric = c("weighted_mse", "mse"),
-                    standardize = TRUE,
-                    ...) {
+cv.lrma <- function(x, ...) {
   UseMethod("cv.lrma")
 }
 
@@ -377,11 +369,12 @@ cv.lrma <- function(x,
 #' @method cv.lrma formula
 #' @rdname cv.lrma
 #' @export
-cv.lrma.formula <- function(formula, data, vi = "vi",
+cv.lrma.formula <- function(x, data, vi = "vi",
                             lambda_sequence = NULL, folds = 5,
                             metric = c("weighted_mse", "mse"),
                             standardize = TRUE, ...) {
   cl <- match.call()
+  formula <- x
   if (is.character(vi) && length(vi) == 1L) {
     if (!vi %in% names(data)) stop("Sampling variance column not found.")
     v <- data[[vi]]
@@ -462,9 +455,17 @@ cv.lrma.default <- function(x, y, vi, standardize = TRUE, intercept = TRUE,
   if (any(tabulate(fold_id, folds) > n - 2L))
     stop('Every training fold must contain at least two observations.')
 
+  constant <- apply(mm, 2L, function(z) all(z == z[1L]))
+  if (any(constant)) stop("Moderators must have nonzero variance.")
+
   if (is.null(lambda_sequence)) {
-    xc <- if (standardize) scale(mm, center = intercept) else mm
-    if (any(!is.finite(xc))) stop('Cannot generate lambda grid: constant moderator.')
+    if (standardize) {
+      center <- if (intercept) colMeans(mm) else rep(0, ncol(mm))
+      scale <- apply(mm, 2L, sd)
+      scale[!is.finite(scale) | scale == 0] <- 1
+      xc <- sweep(sweep(mm, 2L, center, '-'), 2L, scale, '/')
+      if (intercept) xc[, constant] <- 0
+    } else xc <- mm
     t0 <- max(0, var(y) - mean(vi_vec))
     w <- 1 / (vi_vec + t0)
     b0 <- if (intercept) sum(w * y) / sum(w) else 0
@@ -486,7 +487,8 @@ cv.lrma.default <- function(x, y, vi, standardize = TRUE, intercept = TRUE,
     path <- lrma_path(mm[train, , drop = FALSE], y[train], vi_vec[train],
                       lambda = lambda_sequence, standardize = standardize,
                       intercept = intercept, tau2_start = tau2_start,
-                      beta_start = beta_start, control = control)
+                      beta_start = beta_start, control = control,
+                      .allow_constant = TRUE)
     design <- if (intercept) cbind(1, mm[test, , drop = FALSE]) else
       mm[test, , drop = FALSE]
     errors <- sweep(design %*% path$coef, 1L, y[test], '-')^2
